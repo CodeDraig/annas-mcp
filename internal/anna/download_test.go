@@ -1,17 +1,16 @@
 package anna
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"go.uber.org/zap"
 )
 
-func TestCreateDownloadFileRefusesExistingDestination(t *testing.T) {
+func TestPersistDownloadRefusesExistingDestination(t *testing.T) {
 	t.Parallel()
 
 	destination := filepath.Join(t.TempDir(), "existing.pdf")
@@ -20,10 +19,9 @@ func TestCreateDownloadFileRefusesExistingDestination(t *testing.T) {
 		t.Fatalf("seed destination: %v", err)
 	}
 
-	out, err := createDownloadFile(destination)
-	if out != nil {
-		out.Close()
-		t.Fatal("createDownloadFile returned a file for an existing destination")
+	saved, err := persistDownload(context.Background(), destination, strings.NewReader("other"), -1, nil)
+	if saved.Path != "" {
+		t.Fatalf("persistDownload returned %q for an existing destination", saved.Path)
 	}
 	if err == nil || !strings.Contains(err.Error(), "destination already exists") {
 		t.Fatalf("expected existing-destination error, got %v", err)
@@ -42,12 +40,12 @@ func TestPersistDownloadWritesContent(t *testing.T) {
 	t.Parallel()
 
 	destination := filepath.Join(t.TempDir(), "new.pdf")
-	path, err := persistDownload(destination, strings.NewReader("document"), zap.NewNop(), "complete")
+	saved, err := persistDownload(context.Background(), destination, strings.NewReader("document"), -1, nil)
 	if err != nil {
 		t.Fatalf("persistDownload returned error: %v", err)
 	}
-	if path != destination {
-		t.Fatalf("persistDownload returned %q, want %q", path, destination)
+	if saved.Path != destination {
+		t.Fatalf("persistDownload returned %q, want %q", saved.Path, destination)
 	}
 	content, err := os.ReadFile(destination)
 	if err != nil {
@@ -62,12 +60,41 @@ func TestPersistDownloadRemovesPartialFile(t *testing.T) {
 	t.Parallel()
 
 	destination := filepath.Join(t.TempDir(), "partial.pdf")
-	_, err := persistDownload(destination, failingReader{}, zap.NewNop(), "complete")
+	_, err := persistDownload(context.Background(), destination, failingReader{}, -1, nil)
 	if err == nil || !strings.Contains(err.Error(), "failed to write file (wrote 7 bytes)") {
 		t.Fatalf("unexpected persistDownload error: %v", err)
 	}
 	if _, statErr := os.Stat(destination); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("partial destination remains: %v", statErr)
+	}
+	if files, err := os.ReadDir(filepath.Dir(destination)); err != nil || len(files) != 0 {
+		t.Fatalf("temporary files remain: %v, %v", files, err)
+	}
+}
+
+func TestPersistDownloadLosesPublicationRaceWithoutOverwriting(t *testing.T) {
+	t.Parallel()
+
+	destination := filepath.Join(t.TempDir(), "same.pdf")
+	other := []byte("competing file")
+	saved, err := persistDownload(context.Background(), destination, strings.NewReader("download"), 8, func(_, _ int64) {
+		if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("final path visible during transfer: %v", err)
+		}
+		if err := os.WriteFile(destination, other, 0o600); err != nil {
+			t.Errorf("create competing destination: %v", err)
+		}
+	})
+	if saved.Path != "" || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("publication race returned %+v, %v", saved, err)
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil || string(got) != string(other) {
+		t.Fatalf("competing file changed: %q, %v", got, err)
+	}
+	files, err := os.ReadDir(filepath.Dir(destination))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("unexpected remaining files: %v, %v", files, err)
 	}
 }
 

@@ -38,17 +38,20 @@ func NewCommand() *cobra.Command {
 		findBooks:    anna.FindBookWithOptions,
 		findArticles: anna.FindArticleWithOptions,
 		lookupDOI:    anna.LookupDOI,
+		lookupMD5:    anna.LookupArticleMD5,
 	})
 }
 
 type bookSearchOperation func(context.Context, string, time.Duration, anna.SearchOptions) ([]*anna.Book, error)
 type articleSearchOperation func(context.Context, string, time.Duration, anna.SearchOptions) ([]*anna.Paper, error)
 type doiLookupOperation func(context.Context, string, time.Duration) (*anna.Paper, error)
+type md5LookupOperation func(context.Context, string, time.Duration) (anna.Record, error)
 
 type operations struct {
 	findBooks    bookSearchOperation
 	findArticles articleSearchOperation
 	lookupDOI    doiLookupOperation
+	lookupMD5    md5LookupOperation
 }
 
 func newCommand(ops operations) *cobra.Command {
@@ -83,7 +86,10 @@ func newCommand(ops operations) *cobra.Command {
 		newBookSearchCommand(&timeout, &human, l, ops.findBooks),
 		newBookDownloadCommand(&timeout, &human, l),
 		newArticleSearchCommand(&timeout, &human, l, ops.findArticles, ops.lookupDOI),
-		newArticleDownloadCommand(&timeout, &human, l, ops.lookupDOI),
+		newArticleDownloadCommand(&timeout, &human, ops.lookupDOI, ops.lookupMD5),
+		newBrowseCommand(&timeout),
+		newDoctorCommand(&timeout, &human),
+		newHistoryCommand(&human),
 	)
 
 	return rootCmd
@@ -150,14 +156,14 @@ func newBookDownloadCommand(timeout *time.Duration, human *bool, l *zap.Logger) 
 			}
 
 			book := &anna.Book{Hash: bookHash, Title: title, Format: format}
-			path, err := book.Download(cmd.Context(), cfg.SecretKey, cfg.DownloadPath, *timeout)
+			saved, err := book.Download(cmd.Context(), cfg, *timeout, plainProgress(cmd.ErrOrStderr()))
 			if err != nil {
 				l.Error("Download command failed", zap.String("bookHash", bookHash), zap.String("downloadPath", cfg.DownloadPath), zap.Error(err))
 				return fmt.Errorf("failed to download book: %w", err)
 			}
 
-			l.Info("Download command completed successfully", zap.String("bookHash", bookHash), zap.String("path", path))
-			return renderDownload(cmd.OutOrStdout(), *human, "book-download", "Book", path, "")
+			l.Info("Download command completed successfully", zap.String("bookHash", bookHash), zap.String("path", saved.Path))
+			return reportSaved(cmd, *human, "book-download", "Book", saved, book.Record())
 		},
 	}
 }
@@ -205,51 +211,4 @@ func newArticleSearchCommand(timeout *time.Duration, human *bool, l *zap.Logger,
 	command.Flags().BoolVar(&options.AllPages, "all-pages", false, "Fetch all available pages from the starting page; keyword searches only")
 	command.MarkFlagsMutuallyExclusive("pages", "all-pages")
 	return command
-}
-
-func newArticleDownloadCommand(timeout *time.Duration, human *bool, l *zap.Logger, lookupDOI doiLookupOperation) *cobra.Command {
-	return &cobra.Command{
-		Use:   "article-download [doi]",
-		Short: "Download an article by its DOI",
-		Long:  "Download an academic article or paper by providing its DOI.",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			doi := args[0]
-			l.Info("Article download command called", zap.String("doi", doi))
-
-			cfg, err := env.GetEnv()
-			if err != nil {
-				l.Error("Failed to load configuration", zap.Error(err))
-				return fmt.Errorf("failed to load configuration: %w", err)
-			}
-
-			paper, err := lookupDOI(cmd.Context(), doi, *timeout)
-			if err != nil {
-				l.Error("DOI lookup failed for download", zap.String("doi", doi), zap.Error(err))
-				return fmt.Errorf("DOI lookup failed: %w", err)
-			}
-
-			if paper.Hash != "" && cfg.SecretKey != "" {
-				book := &anna.Book{Hash: paper.Hash, Title: paper.Title, Format: "pdf"}
-				path, downloadErr := book.Download(cmd.Context(), cfg.SecretKey, cfg.DownloadPath, *timeout)
-				if downloadErr == nil {
-					l.Info("Article downloaded via fast download", zap.String("doi", doi), zap.String("path", path))
-					return renderDownload(cmd.OutOrStdout(), *human, "article-download", "Article", path, "fast-download")
-				}
-				if cmd.Context().Err() != nil {
-					return cmd.Context().Err()
-				}
-				l.Warn("Fast download failed, trying SciDB download", zap.String("doi", doi), zap.Error(downloadErr))
-			}
-
-			path, err := paper.Download(cmd.Context(), cfg.DownloadPath, *timeout)
-			if err != nil {
-				l.Error("SciDB download failed", zap.String("doi", doi), zap.Error(err))
-				return fmt.Errorf("download failed: %w", err)
-			}
-
-			l.Info("Article downloaded via SciDB", zap.String("doi", doi), zap.String("path", path))
-			return renderDownload(cmd.OutOrStdout(), *human, "article-download", "Article", path, "scidb")
-		},
-	}
 }

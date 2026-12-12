@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iosifache/annas-mcp/internal/env"
 	"github.com/iosifache/annas-mcp/internal/testutil"
 )
 
@@ -105,16 +106,20 @@ func TestBookRedirects(t *testing.T) {
 				}
 				return response, nil
 			})
-			folder := t.TempDir()
-			path, err := (&Book{Hash: "hash", Title: "Document", Format: "pdf"}).Download(context.Background(), "canary", folder, time.Second)
+			cfg, err := env.GetEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.DownloadPath = t.TempDir()
+			saved, err := (&Book{Hash: "hash", Title: "Document", Format: "pdf"}).Download(context.Background(), cfg, time.Second, nil)
 			if blocked {
-				if err == nil || calls != 1 || path != "" {
-					t.Fatalf("rejection: calls=%d path=%q err=%v", calls, path, err)
+				if err == nil || calls != 1 || saved.Path != "" {
+					t.Fatalf("rejection: calls=%d path=%q err=%v", calls, saved.Path, err)
 				}
 				if strings.Contains(err.Error(), "canary") {
 					t.Fatal("error exposed key")
 				}
-				files, _ := os.ReadDir(folder)
+				files, _ := os.ReadDir(cfg.DownloadPath)
 				if len(files) != 0 {
 					t.Fatal("rejected API created a file")
 				}
@@ -122,7 +127,7 @@ func TestBookRedirects(t *testing.T) {
 				if err != nil || calls != 4 {
 					t.Fatalf("delivery: calls=%d err=%v", calls, err)
 				}
-				body, err := os.ReadFile(path)
+				body, err := os.ReadFile(saved.Path)
 				if err != nil || string(body) != "%PDF-1.7\ncanary document" {
 					t.Fatalf("payload %q: %v", body, err)
 				}

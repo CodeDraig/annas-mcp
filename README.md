@@ -135,13 +135,19 @@ annas-cli --timeout 30m book-search "machine learning"
 
 ## Output
 
-Operational commands emit one JSON object to stdout. Search responses contain arrays even when no results are found:
+Scriptable commands emit one JSON object to stdout. Search responses contain arrays even when no results are found:
 
 ```json
 {"operation":"book-search","data":{"query":"machine learning","books":[]}}
 ```
 
-Downloads report the exact created path and fail without changing the destination if that path already exists. Document downloads reject HTML responses before creating a file; explicitly requested TXT/HTML book formats remain allowed. Article downloads also report whether the fast-download API or SciDB fallback succeeded.
+Downloads report the exact created path. They stream into a temporary file
+beside the destination and publish the complete file only if the destination
+is free. Transient connection errors and HTTP 502, 503, and 504 can retry the
+resolved file URL up to twice. The link request is made once. Document downloads
+reject HTML responses before creating a file. Explicitly requested TXT and HTML
+book formats remain allowed. Article downloads also report whether the
+fast-download API or SciDB fallback succeeded.
 
 Use `--human` for human-readable output:
 
@@ -150,8 +156,8 @@ annas-cli --human article-search "10.1038/nature12345"
 ```
 
 Errors return a nonzero status and write diagnostics to stderr. Browser
-verification progress also uses stderr, leaving stdout reserved for the final
-result object.
+verification and download progress also use stderr. The full-screen picker
+shows progress in the terminal and prints the saved path after it closes.
 
 ## Commands
 
@@ -163,10 +169,50 @@ the identifier. Returned DOI metadata preserves the supplied identifier.
 | Operation | Command | Example |
 | --- | --- | --- |
 | Search for books | `book-search` | `annas-cli book-search "machine learning python"` |
-| Download a book by MD5 | `book-download` | `annas-cli book-download abc123def456 "my-book.pdf"` |
+| Download a book by MD5 | `book-download` | `annas-cli book-download 0123456789abcdef0123456789abcdef "my-book.pdf"` |
 | Search for articles | `article-search` | `annas-cli article-search "neural networks"` |
 | Look up an article by DOI | `article-search` | `annas-cli article-search "10.1038/nature12345"` |
 | Download an article by DOI | `article-download` | `annas-cli article-download "10.1038/nature12345"` |
+| Download a keyword result by MD5 | `article-download --md5` | `annas-cli article-download --md5 0123456789abcdef0123456789abcdef` |
+| Browse books or papers | `browse books` or `browse articles` | `annas-cli browse books "machine learning" --format epub --language en` |
+| Read local download history | `history [md5]` | `annas-cli --human history` |
+| Check search and fast-download setup | `doctor` | `annas-cli --human doctor` |
+
+### Browse and download a selected record
+
+In an interactive terminal, run `browse books <query>` or
+`browse articles <keywords>`. Use Up and Down to select, Left and Right to page,
+and Enter to open the selected record. Press `d` in the detail view to see the
+generated filename and absolute destination, then `y` to start the download.
+Esc goes back or cancels an in-flight request. Book searches accept repeatable
+`--format` and `--language` options, and `f` edits the filters inside the picker.
+
+For scripts, pass the keyword result’s `hash` to `article-download --md5`. The CLI
+uses public record details when available to name the file and find its DOI.
+You can supply a known raw DOI with `--doi`. The selected MD5 drives the
+fast-download request. A remote fast-download failure can use SciDB when a DOI
+is available. When the public detail page is unavailable, the CLI can still use
+the MD5, with an MD5-based filename if metadata is missing. Both the picker and
+MD5 command use the configured download directory.
+
+### Local history
+
+`history` lists successful saves newest first. Give it an MD5 to see saves for
+that record. Entries live under `annas-cli/history` in the user configuration
+directory. Each entry records the exact path, delivery method, timestamp,
+Anna’s record MD5, the saved file’s MD5, and the DOI or ISBN when available.
+The `present` field reports whether the recorded path currently resolves to a
+regular file. A SciDB copy with a different MD5 is labeled as a DOI copy in
+the picker.
+
+### Mirror diagnostics
+
+`doctor` reports public search reachability, browser verification, and
+fast-download configuration. Automatic mirror discovery can choose a different
+public host from the configured fast-download host. The command checks search
+over public HTTP and validates fast-download settings locally. A browser
+challenge appears as `verification-required`. Unavailable public search returns
+a nonzero exit status with the report still on stdout.
 
 ### Search pages
 

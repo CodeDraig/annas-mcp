@@ -11,6 +11,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/iosifache/annas-mcp/internal/env"
 	"github.com/iosifache/annas-mcp/internal/logger"
+	"github.com/iosifache/annas-mcp/internal/mirror"
 	"github.com/iosifache/annas-mcp/internal/webpage"
 	"go.uber.org/zap"
 )
@@ -20,6 +21,11 @@ type pageLoader interface {
 }
 
 var defaultPageLoader pageLoader = webpage.NewLoader(nil)
+
+var (
+	formatPattern = regexp.MustCompile("(?i)^(7z|ai|azw3?|cb[7rz]|chm|djvu|docx?|epub|exe|fb2|gz|html?z?|jpg|json|kfx|lit|lrf|mht|mobi|odt|pdb|pdf|png|pptx?|prc|rar|rtf|snb|tar|tif|txt|updb|uvz|xlsx?|zip)$")
+	sizePattern   = regexp.MustCompile("[0-9]+\\.?[0-9]*\\s*(MB|KB|GB|TB)")
+)
 
 func extractMetaInformation(meta string) (language, format, size string) {
 	parts := strings.Split(meta, " · ")
@@ -34,19 +40,13 @@ func extractMetaInformation(meta string) (language, format, size string) {
 		language = strings.TrimSpace(language)
 	}
 
-	formatRegex := regexp.MustCompile(`(?i)\b(EPUB|PDF|MOBI|AZW3|AZW|DJVU|CBZ|CBR|FB2|DOCX?|TXT)\b`)
-	sizeRegex := regexp.MustCompile(`\d+\.?\d*\s*(MB|KB|GB|TB)`)
-
 	for i := 1; i < len(parts); i++ {
 		part := strings.TrimSpace(parts[i])
-		if size == "" && sizeRegex.MatchString(part) {
+		if size == "" && sizePattern.MatchString(part) {
 			size = part
 		}
-		if format == "" && formatRegex.MatchString(part) {
-			matches := formatRegex.FindStringSubmatch(part)
-			if len(matches) > 0 {
-				format = strings.ToUpper(matches[1])
-			}
+		if extension := strings.TrimPrefix(part, "."); format == "" && formatPattern.MatchString(extension) {
+			format = strings.ToUpper(extension)
 		}
 		if format != "" && size != "" {
 			break
@@ -85,7 +85,7 @@ func findBooksAtBaseURL(ctx context.Context, loader pageLoader, annasBaseURL, qu
 
 func findBookPagesAtBaseURL(ctx context.Context, loader pageLoader, annasBaseURL, query string, timeout time.Duration, options SearchOptions) ([]*Book, error) {
 	l := logger.GetLogger()
-	fullURL := searchStartURL(annasBaseURL, query, url.Values{"content": {"book_nonfiction", "book_fiction", "book_unknown"}}, options.Page)
+	fullURL := searchStartURL(annasBaseURL, query, mirror.BookSearchFilters(), options.Page)
 	books := make([]*Book, 0)
 	seen := make(map[string]struct{})
 	err := loadSearchPages(ctx, loader, fullURL, timeout, options, func(html string) (int, error) {
@@ -290,7 +290,7 @@ func parsePaperElement(element *goquery.Selection, baseURL *url.URL, l *zap.Logg
 	authors := strings.TrimSpace(paperInfoDiv.Find("a[href^='/search'] span.icon-\\[mdi--user-edit\\]").Parent().First().Text())
 	journal := strings.TrimSpace(paperInfoDiv.Find("a[href^='/search'] span.icon-\\[mdi--company\\]").Parent().First().Text())
 	meta := paperInfoDiv.Find("div.text-gray-800").First().Text()
-	_, _, size := extractMetaInformation(meta)
+	_, format, size := extractMetaInformation(meta)
 
 	link, ok := element.Attr("href")
 	if !ok || link == "" {
@@ -309,6 +309,7 @@ func parsePaperElement(element *goquery.Selection, baseURL *url.URL, l *zap.Logg
 		Authors: authors,
 		Journal: journal,
 		Size:    size,
+		Format:  format,
 		Hash:    hash,
 		PageURL: absoluteURL,
 	}, true

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,7 @@ type Env struct {
 
 type configurationState struct {
 	path  string
+	host  string
 	value *Env
 	found bool
 	err   error
@@ -58,12 +60,20 @@ var (
 	resolveAnnasBaseURL  = defaultResolveAnnasBaseURL
 )
 
-func defaultConfigFilePath() (string, error) {
+func UserDirectory() (string, error) {
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to locate the user configuration directory: %w", err)
 	}
-	return filepath.Join(configDir, "annas-cli", ".env"), nil
+	return filepath.Join(configDir, "annas-cli"), nil
+}
+
+func defaultConfigFilePath() (string, error) {
+	dir, err := UserDirectory()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, ".env"), nil
 }
 
 func loadConfiguration() configurationState {
@@ -90,6 +100,9 @@ func loadConfiguration() configurationState {
 		}
 
 		cachedConfiguration.found = true
+		if host := normalizeBaseURL(values["ANNAS_BASE_URL"]); validHost(host) {
+			cachedConfiguration.host = host
+		}
 		cachedConfiguration.value, cachedConfiguration.err = parseConfiguration(path, values)
 	})
 
@@ -160,6 +173,9 @@ func parsePublicConfiguration(path string, values map[string]string) (publicConf
 		AnnasBaseURL: DefaultAnnasBaseURL,
 	}
 	if baseURL := normalizeBaseURL(values["ANNAS_BASE_URL"]); baseURL != "" {
+		if !validHost(baseURL) {
+			return publicConfiguration{}, fmt.Errorf("ANNAS_BASE_URL in %s must be a hostname with an optional port", path)
+		}
 		configuration.AnnasBaseURL = baseURL
 	}
 
@@ -198,8 +214,8 @@ func parseConfiguration(path string, values map[string]string) (*Env, error) {
 	}
 
 	annasBaseURL := normalizeBaseURL(values["ANNAS_BASE_URL"])
-	if annasBaseURL == "" {
-		return nil, fmt.Errorf("ANNAS_BASE_URL in %s must not be empty", path)
+	if !validHost(annasBaseURL) {
+		return nil, fmt.Errorf("ANNAS_BASE_URL in %s must be a hostname with an optional port", path)
 	}
 
 	autoAnnasBaseURL, err := strconv.ParseBool(strings.TrimSpace(values["ANNAS_AUTO_BASE_URL"]))
@@ -286,7 +302,20 @@ func GetEnv() (*Env, error) {
 	}
 
 	value := *state.value
+	info, err := os.Stat(value.DownloadPath)
+	if err != nil {
+		return nil, fmt.Errorf("check ANNAS_DOWNLOAD_PATH: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("ANNAS_DOWNLOAD_PATH is not a directory: %s", value.DownloadPath)
+	}
 	return &value, nil
+}
+
+func CheckFastDownloadConfiguration() (string, error) {
+	state := loadConfiguration()
+	_, err := GetEnv()
+	return state.host, err
 }
 
 func defaultResolveAnnasBaseURL(ctx context.Context, fallbackBaseURL string) (string, error) {
@@ -300,6 +329,11 @@ func normalizeBaseURL(raw string) string {
 	value = strings.TrimPrefix(value, "https://")
 	value = strings.TrimPrefix(value, "http://")
 	return value
+}
+
+func validHost(host string) bool {
+	parsed, err := url.Parse("https://" + host)
+	return err == nil && parsed.Host == host && parsed.Hostname() != "" && parsed.User == nil
 }
 
 func resetResolvedEnvForTests() {

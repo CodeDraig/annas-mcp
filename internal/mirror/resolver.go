@@ -171,19 +171,12 @@ func (r *Resolver) Resolve(ctx context.Context, opts ResolveOptions) (string, er
 }
 
 func (r *Resolver) defaultProbe(ctx context.Context, baseURL string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://%s/search?q=test&content=book_any", NormalizeBaseURL(baseURL)), nil)
+	result, err := r.ProbeSearch(ctx, baseURL)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", browserUserAgent)
-
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("probe failed with status %d", resp.StatusCode)
+	if result.VerificationRequired {
+		return errors.New("browser verification required")
 	}
 	return nil
 }

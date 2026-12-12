@@ -136,7 +136,7 @@ func TestCommandSurfaceContainsOnlyCLIOperations(t *testing.T) {
 		got = append(got, command.Name())
 	}
 
-	want := []string{"article-download", "article-search", "book-download", "book-search"}
+	want := []string{"article-download", "article-search", "book-download", "book-search", "browse", "doctor", "history"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected commands: got %v, want %v", got, want)
 	}

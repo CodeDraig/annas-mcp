@@ -71,7 +71,7 @@ func lookupDOIAtBaseURL(ctx context.Context, loader pageLoader, annasBaseURL, do
 		populatePaperDetails(paper, detailDocument)
 	}
 
-	paper.DownloadURL = (&url.URL{Path: "/scidb", RawQuery: url.Values{"doi": {doi}}.Encode()}).String()
+	paper.DownloadURL = sciDBDownloadURL(doi)
 	return paper, nil
 }
 

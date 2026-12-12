@@ -73,7 +73,7 @@ func (l *Loader) Load(ctx context.Context, rawURL string, timeout time.Duration)
 		return "", fmt.Errorf("read page response: %w", err)
 	}
 	html := string(body)
-	if IsDDoSGuardChallenge(html) || isDDoSGuardRedirect(request.URL, response.Request) {
+	if RequiresVerification(request.URL, response.Request, html) {
 		if l.Browser == nil {
 			return "", errors.New("DDoS-Guard verification required but no browser loader is configured")
 		}
@@ -91,6 +91,10 @@ func (l *Loader) Load(ctx context.Context, rawURL string, timeout time.Duration)
 		return "", fmt.Errorf("page request returned HTTP %d", response.StatusCode)
 	}
 	return html, nil
+}
+
+func RequiresVerification(original *url.URL, finalRequest *http.Request, html string) bool {
+	return IsDDoSGuardChallenge(html) || isDDoSGuardRedirect(original, finalRequest)
 }
 
 func IsDDoSGuardChallenge(html string) bool {

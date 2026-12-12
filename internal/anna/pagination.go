@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,24 +49,9 @@ func loadSearchPages(ctx context.Context, loader pageLoader, firstURL string, ti
 		pageLimit = maxSearchPage - options.Page + 1
 	}
 	for loaded := 0; loaded < pageLimit; loaded++ {
-		if err := ctx.Err(); err != nil {
+		html, document, err := loadSearchPage(ctx, loader, currentURL, pageNumber, timeout)
+		if err != nil {
 			return err
-		}
-		html, err := loader.Load(ctx, currentURL, timeout)
-		if err != nil {
-			return fmt.Errorf("load search page %d: %w", pageNumber, err)
-		}
-		document, err := goquery.NewDocumentFromReader(strings.NewReader(html))
-		if err != nil {
-			return fmt.Errorf("parse search page %d: %w", pageNumber, err)
-		}
-		// The hidden form field always says page 1, including on later pages.
-		// The pagination control identifies the page that was actually returned.
-		if marker := document.Find("nav[aria-label='Pagination'] a[aria-current='page']").First(); marker.Length() > 0 {
-			returned, err := strconv.Atoi(strings.TrimSpace(marker.Text()))
-			if err != nil || returned != pageNumber {
-				return fmt.Errorf("search returned page %q instead of requested page %d", strings.TrimSpace(marker.Text()), pageNumber)
-			}
 		}
 		count, err := consume(html)
 		if err != nil {
@@ -85,6 +71,29 @@ func loadSearchPages(ctx context.Context, loader pageLoader, firstURL string, ti
 		pageNumber++
 	}
 	return nil
+}
+
+func loadSearchPage(ctx context.Context, loader pageLoader, rawURL string, page int, timeout time.Duration) (string, *goquery.Document, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	html, err := loader.Load(ctx, rawURL, timeout)
+	if err != nil {
+		return "", nil, fmt.Errorf("load search page %d: %w", page, err)
+	}
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+	if err != nil {
+		return "", nil, fmt.Errorf("parse search page %d: %w", page, err)
+	}
+	// The search form's hidden page field always reads 1.
+	if marker := document.Find("nav[aria-label='Pagination'] a[aria-current='page']").First(); marker.Length() > 0 {
+		value := strings.TrimSpace(marker.Text())
+		returned, err := strconv.Atoi(value)
+		if err != nil || returned != page {
+			return "", nil, fmt.Errorf("search returned page %q instead of requested page %d", value, page)
+		}
+	}
+	return html, document, nil
 }
 
 func nextSearchPage(document *goquery.Document, currentURL string, currentPage int) (string, error) {
@@ -119,6 +128,14 @@ func nextSearchPage(document *goquery.Document, currentURL string, currentPage i
 	}
 	if strings.Join(query["content"], "\x00") != strings.Join(current.Query()["content"], "\x00") || query.Get("index") != current.Query().Get("index") {
 		return "", fmt.Errorf("next-page URL changes the search filters")
+	}
+	for _, facet := range []string{"ext", "lang"} {
+		before, after := current.Query()[facet], query[facet]
+		slices.Sort(before)
+		slices.Sort(after)
+		if !slices.Equal(before, after) {
+			return "", fmt.Errorf("next-page URL changes the %s filter", facet)
+		}
 	}
 	next.Fragment = ""
 	return next.String(), nil

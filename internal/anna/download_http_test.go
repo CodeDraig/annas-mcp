@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iosifache/annas-mcp/internal/env"
 	"github.com/iosifache/annas-mcp/internal/testutil"
 )
 
@@ -45,6 +46,7 @@ func TestDownloadHTTP(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		if current == "body-stall" {
+			w.Header().Set("Content-Length", "9000")
 			fmt.Fprint(w, "%PDF-1.7\n"+strings.Repeat("x", 8192))
 			w.(http.Flusher).Flush()
 			close(entered)
@@ -67,11 +69,16 @@ func TestDownloadHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"book", "paper"} {
-		download := func(ctx context.Context, folder string) (string, error) {
-			if kind == "book" {
-				return (&Book{Hash: "testhash", Title: "Document", Format: "pdf"}).Download(ctx, "test-key", folder, time.Second)
+		download := func(ctx context.Context, folder string) (SavedFile, error) {
+			cfg, err := env.GetEnv()
+			if err != nil {
+				return SavedFile{}, err
 			}
-			return (&Paper{Title: "Document", DownloadURL: server.URL + "/file"}).Download(ctx, folder, time.Second)
+			cfg.DownloadPath = folder
+			if kind == "book" {
+				return (&Book{Hash: "testhash", Title: "Document", Format: "pdf"}).Download(ctx, cfg, time.Second, nil)
+			}
+			return (&Paper{Title: "Document", DownloadURL: server.URL + "/file"}).Download(ctx, cfg, time.Second, nil)
 		}
 		for _, scenario := range []string{"valid", "html", "api-stall", "headers-stall", "body-stall"} {
 			if kind == "paper" && scenario == "api-stall" {
@@ -96,6 +103,9 @@ func TestDownloadHTTP(t *testing.T) {
 						for {
 							files, _ := os.ReadDir(folder)
 							if len(files) > 0 {
+								if len(files) != 1 || !strings.HasSuffix(files[0].Name(), ".part") {
+									t.Fatalf("destination visible before publication: %v", files)
+								}
 								break
 							}
 							if time.Now().After(deadline) {
@@ -118,10 +128,10 @@ func TestDownloadHTTP(t *testing.T) {
 						t.Fatal("canceled download left a file")
 					}
 				} else {
-					path, err := download(ctx, folder)
+					saved, err := download(ctx, folder)
 					if scenario == "html" {
-						if err == nil || path != "" {
-							t.Fatalf("HTML accepted: %s %v", path, err)
+						if err == nil || saved.Path != "" {
+							t.Fatalf("HTML accepted: %s %v", saved.Path, err)
 						}
 						files, _ := os.ReadDir(folder)
 						if len(files) != 0 {
@@ -131,7 +141,7 @@ func TestDownloadHTTP(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						content, err := os.ReadFile(path)
+						content, err := os.ReadFile(saved.Path)
 						if err != nil || string(content) != "%PDF-1.7\nvalid document" {
 							t.Fatalf("payload changed: %q %v", content, err)
 						}

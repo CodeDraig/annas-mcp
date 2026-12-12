@@ -22,6 +22,7 @@ type Paper struct {
 	Authors     string `json:"authors"`
 	Journal     string `json:"journal"`
 	Size        string `json:"size"`
+	Format      string `json:"-"`
 	Hash        string `json:"hash,omitempty"`
 	DownloadURL string `json:"download_url"`
 	SciHubURL   string `json:"scihub_url,omitempty"`

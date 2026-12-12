@@ -19,17 +19,26 @@ import (
 )
 
 func newBrowseCommand(timeout *time.Duration) *cobra.Command {
-	browse := &cobra.Command{Use: "browse", Short: "Browse and download search results in a terminal"}
+	browse := &cobra.Command{
+		Use: "browse", Short: "Open the main menu or browse search results in a terminal",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runBrowse(cmd, "", false, *timeout, nil, nil)
+		},
+	}
 	for _, name := range []string{"books", "articles"} {
 		var formats, languages []string
 		command := &cobra.Command{
-			Use:   name + " <query>",
+			Use:   name + " [query]",
 			Short: "Browse " + name + " by keyword",
-			Args:  cobra.ExactArgs(1),
+			Args:  cobra.MaximumNArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				query := strings.TrimSpace(args[0])
-				if query == "" {
-					return errors.New("a search query is required")
+				var query string
+				if len(args) > 0 {
+					query = strings.TrimSpace(args[0])
+					if query == "" {
+						return errors.New("a search query is required")
+					}
 				}
 				return runBrowse(cmd, query, name == "articles", *timeout, formats, languages)
 			},
@@ -53,36 +62,42 @@ func isTerminal(stream any) bool {
 func runBrowse(cmd *cobra.Command, query string, articles bool, timeout time.Duration, formats, languages []string) error {
 	input, output := cmd.InOrStdin(), cmd.OutOrStdout()
 	if !isTerminal(input) || !isTerminal(output) {
-		return errors.New("browse requires an interactive terminal. Use book-search or article-search for JSON")
+		return errors.New("the terminal UI requires an interactive terminal. Use book-search or article-search for JSON")
 	}
 	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
 
 	var program *tea.Program
 	model := &browseModel{
-		ctx:      ctx,
-		timeout:  timeout,
-		query:    query,
-		articles: articles,
-		filters:  [2]string{strings.Join(formats, ", "), strings.Join(languages, ", ")},
-		details:  make(map[string]anna.Record),
-		width:    80,
-		height:   24,
-		notice:   func(text string) { program.Send(browseNotice(text)) },
+		ctx:        ctx,
+		timeout:    timeout,
+		query:      query,
+		persistent: query == "",
+		articles:   articles,
+		filters:    [2]string{strings.Join(formats, ", "), strings.Join(languages, ", ")},
+		details:    make(map[string]anna.Record),
+		width:      80,
+		height:     24,
+		notice:     func(text string) { program.Send(browseNotice(text)) },
+	}
+	if model.persistent {
+		model.screen = browseHome
+		if cmd.Name() == "books" || cmd.Name() == "articles" {
+			model.openSearch(articles)
+			model.form[1], model.form[2] = model.filters[0], model.filters[1]
+		}
 	}
 	// Handle cancellation in the model so a running download can clean up
 	// before the program returns and restores the terminal.
 	program = tea.NewProgram(model, tea.WithInput(input), tea.WithOutput(output), tea.WithAltScreen(), tea.WithoutSignalHandler())
 	stopWatching := context.AfterFunc(ctx, func() { program.Send(browseContextDone{}) })
 	defer stopWatching()
-	go func() {
-		items, err := history.List("")
-		program.Send(browseHistoryLoaded{items, err})
-	}()
+	loadHistory := model.loadHistory()
+	go func() { program.Send(loadHistory()) }()
 	if _, err := program.Run(); err != nil {
 		return err
 	}
-	if model.saved.Path != "" {
+	if model.saved.Path != "" && !model.persistent {
 		return reportSaved(cmd, true, "browse", model.noun(), model.saved, model.detail)
 	}
 	if ctx.Err() != nil {
@@ -101,30 +116,49 @@ const (
 	browseDetails
 	browseFilters
 	browseConfirm
+	browseHome
+	browseSearch
+	browseHistory
+	browseHistoryDetail
+	browseDoctor
+	browseSaved
 )
 
 type browseModel struct {
-	ctx      context.Context
-	timeout  time.Duration
-	query    string
-	articles bool
-	notice   noticeWriter
+	ctx          context.Context
+	timeout      time.Duration
+	query        string
+	articles     bool
+	notice       noticeWriter
+	persistent   bool
+	menuSelected int
+	form         [3]string
+	formArticles bool
+	formField    int
+	formCursor   int
+	formReturn   browseScreen
 
-	session    *anna.BrowseSession
-	pages      []anna.BrowsePage
-	page       int
-	selected   int
-	screen     browseScreen
-	width      int
-	height     int
-	scroll     int
-	filters    [2]string
-	draft      [2]string
-	field      int
-	details    map[string]anna.Record
-	detail     anna.Record
-	history    map[string][]history.Item
-	historyErr error
+	session         *anna.BrowseSession
+	pages           []anna.BrowsePage
+	page            int
+	selected        int
+	screen          browseScreen
+	width           int
+	height          int
+	scroll          int
+	filters         [2]string
+	draft           [2]string
+	field           int
+	details         map[string]anna.Record
+	detail          anna.Record
+	history         map[string][]history.Item
+	historyErr      error
+	historyItems    []history.Item
+	historySelected int
+	historyLoading  bool
+	historyVersion  uint64
+	doctor          *doctorData
+	savedHistoryErr error
 
 	cfg         *env.Env
 	selection   anna.SelectedDownload
@@ -157,16 +191,21 @@ type browseDetailLoaded struct {
 }
 
 type browseHistoryLoaded struct {
-	items []history.Item
-	err   error
+	items   []history.Item
+	err     error
+	version uint64
 }
 
 type browseDownloadFinished struct {
-	saved anna.SavedFile
-	err   error
+	saved      anna.SavedFile
+	err        error
+	historyErr error
 }
 
 func (m *browseModel) Init() tea.Cmd {
+	if m.screen == browseHome || m.screen == browseSearch {
+		return nil
+	}
 	return m.loadPage()
 }
 
@@ -193,11 +232,25 @@ func (m *browseModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.complete(msg.err)
 	case browseDownloadFinished:
 		if msg.err == nil {
-			m.saved, m.detail, m.closing = msg.saved, m.selection.Record, true
+			m.saved, m.detail = msg.saved, m.selection.Record
+			if m.persistent {
+				m.screen, m.scroll, m.savedHistoryErr = browseSaved, 0, msg.historyErr
+			} else {
+				m.closing = true
+			}
 		}
-		return m, m.complete(msg.err)
+		cmd := m.complete(msg.err)
+		if msg.err == nil && m.persistent && !m.closing {
+			return m, m.loadHistory()
+		}
+		return m, cmd
 	case browseHistoryLoaded:
+		if msg.version != m.historyVersion {
+			return m, nil
+		}
 		m.historyErr = msg.err
+		m.historyItems, m.historyLoading = msg.items, false
+		m.historySelected = min(m.historySelected, max(0, len(msg.items)-1))
 		m.history = make(map[string][]history.Item)
 		for _, item := range msg.items {
 			hash := item.AnnaMD5
@@ -206,6 +259,9 @@ func (m *browseModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.history[hash] = append(m.history[hash], item)
 		}
+	case browseDoctorLoaded:
+		m.doctor = &msg.data
+		return m, m.complete(msg.err)
 	case tea.KeyMsg:
 		return m, m.key(msg)
 	}
@@ -221,6 +277,9 @@ func (m *browseModel) key(msg tea.KeyMsg) tea.Cmd {
 	if m.screen == browseFilters {
 		return m.filterKey(msg)
 	}
+	if m.screen == browseSearch {
+		return m.searchKey(msg)
+	}
 	if key == "q" {
 		return m.close()
 	}
@@ -232,6 +291,10 @@ func (m *browseModel) key(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	switch m.screen {
+	case browseHome:
+		return m.homeKey(key)
+	case browseHistory, browseHistoryDetail, browseDoctor, browseSaved:
+		return m.menuPageKey(key)
 	case browseConfirm:
 		switch key {
 		case "y":
@@ -260,6 +323,17 @@ func (m *browseModel) key(msg tea.KeyMsg) tea.Cmd {
 }
 
 func (m *browseModel) resultKey(key string) tea.Cmd {
+	if key == "s" || key == "ctrl+f" {
+		m.openSearch(m.articles)
+		return nil
+	}
+	if key == "esc" || (key == "/" && m.persistent) {
+		if m.persistent {
+			m.goHome()
+			return nil
+		}
+		return m.close()
+	}
 	if key == "f" && !m.articles {
 		m.screen, m.draft, m.field = browseFilters, m.filters, 0
 		return nil
@@ -297,8 +371,6 @@ func (m *browseModel) resultKey(key string) tea.Cmd {
 				return m.loadDetails()
 			}
 		}
-	case "esc":
-		return m.close()
 	}
 	return nil
 }
@@ -337,7 +409,9 @@ func (m *browseModel) begin(label string) context.Context {
 }
 
 func (m *browseModel) complete(err error) tea.Cmd {
-	m.stop()
+	if m.stop != nil {
+		m.stop()
+	}
 	m.stop, m.status = nil, ""
 	if err != nil {
 		m.status = err.Error()
@@ -345,7 +419,9 @@ func (m *browseModel) complete(err error) tea.Cmd {
 	if m.closing {
 		return tea.Quit
 	}
-	return nil
+	// Mirror discovery can write diagnostics to stderr while a request runs.
+	// Redraw the whole frame so those writes cannot displace the page header.
+	return tea.ClearScreen
 }
 
 func (m *browseModel) close() tea.Cmd {
@@ -409,12 +485,16 @@ func (m *browseModel) prepareDownload() {
 
 func (m *browseModel) download() tea.Cmd {
 	ctx := m.begin("Requesting download…")
-	cfg, selection, timeout, notice := m.cfg, m.selection, m.timeout, m.notice
+	cfg, selection, timeout, notice, persistent := m.cfg, m.selection, m.timeout, m.notice, m.persistent
 	return func() tea.Msg {
 		saved, err := selection.Download(ctx, cfg, timeout, func(written, total int64) {
 			notice(transferProgress(written, total))
 		})
-		return browseDownloadFinished{saved, err}
+		result := browseDownloadFinished{saved: saved, err: err}
+		if err == nil && persistent {
+			result.historyErr = history.Record(saved, selection.Record)
+		}
+		return result
 	}
 }
 
@@ -461,6 +541,22 @@ func (m *browseModel) View() string {
 	var lines []string
 	var keys string
 	switch m.screen {
+	case browseHome:
+		header, lines, keys = "Anna's Archive · Main menu", m.homeLines(), "↑↓ Select  Enter Open  q Quit"
+	case browseSearch:
+		header = "Search books"
+		if m.formArticles {
+			header = "Search papers"
+		}
+		lines, keys = m.searchLines(), "Tab Field  Enter Search  Esc Back  Ctrl+U Clear"
+	case browseHistory:
+		header, lines, keys = "Download history", m.historyLines(), "↑↓ Select  Enter Details  r Refresh  Esc Menu  q Quit"
+	case browseHistoryDetail:
+		header, lines, keys = "Saved file details", m.historyDetailLines(), "↑↓ Scroll  Esc Back  q Quit"
+	case browseDoctor:
+		header, lines, keys = "Mirror diagnostics", m.doctorLines(), "↑↓ Scroll  r Recheck  Esc Menu  q Quit"
+	case browseSaved:
+		header, lines, keys = "Download saved", m.savedLines(), "Enter Results  h History  Esc Menu  ↑↓ Scroll  q Quit"
 	case browseFilters:
 		lines = []string{"Book filters", "", "Formats    " + m.draft[0], "Languages  " + m.draft[1]}
 		lines[2+m.field] = "› " + lines[2+m.field]
@@ -473,10 +569,15 @@ func (m *browseModel) View() string {
 		keys = "y Confirm download  n Back  ↑↓ Scroll"
 	default:
 		lines = m.resultLines()
-		keys = "↑↓ Select  ←→ Page  Enter Details  q Quit"
+		keys = "↑↓ Select  ←→ Page  Enter Details"
 		if !m.articles {
 			keys += "  f Filter"
 		}
+		keys += "  s Search"
+		if m.persistent {
+			keys += "  Esc Menu"
+		}
+		keys += "  q Quit"
 	}
 	if m.stop != nil {
 		keys = "Esc Cancel request  q Quit"
@@ -502,9 +603,16 @@ func (m *browseModel) View() string {
 	rows := m.bodyRows()
 	if m.screen == browseResults {
 		offset = max(0, m.selected-rows+1)
-	} else if m.screen == browseDetails || m.screen == browseConfirm {
+	} else if m.screen == browseHome {
+		offset = max(0, m.menuSelected-rows+1)
+	} else if m.screen == browseHistory {
+		offset = max(0, m.historySelected-rows+1)
+	} else if m.screen == browseSearch {
+		offset = max(0, m.formField*2-rows+1)
+	} else {
 		offset = min(m.scroll, max(0, len(lines)-rows))
 	}
+	offset = min(offset, max(0, len(lines)-rows))
 	output = append(output, lines[offset:min(len(lines), offset+rows)]...)
 	output = append(output, "", status, keys)
 	for i, line := range output {
@@ -596,6 +704,12 @@ func (m *browseModel) scrollDetails(key string) {
 	lines := m.detailLines()
 	if m.screen == browseConfirm {
 		lines = m.confirmLines()
+	} else if m.screen == browseHistoryDetail {
+		lines = m.historyDetailLines()
+	} else if m.screen == browseDoctor {
+		lines = m.doctorLines()
+	} else if m.screen == browseSaved {
+		lines = m.savedLines()
 	}
 	m.scroll = min(max(0, m.scroll+delta), max(0, len(lines)-m.bodyRows()))
 }

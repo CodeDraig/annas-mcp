@@ -88,6 +88,7 @@ func newCommand(ops operations) *cobra.Command {
 		newArticleSearchCommand(&timeout, &human, l, ops.findArticles, ops.lookupDOI),
 		newArticleDownloadCommand(&timeout, &human, ops.lookupDOI, ops.lookupMD5),
 		newBrowseCommand(&timeout),
+		newTUICommand(&timeout),
 		newDoctorCommand(&timeout, &human),
 		newHistoryCommand(&human),
 	)

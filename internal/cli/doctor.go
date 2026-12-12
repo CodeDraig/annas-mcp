@@ -37,13 +37,7 @@ func newDoctorCommand(timeout *time.Duration, human *bool) *cobra.Command {
 		Short: "Check public search, browser verification, and fast-download configuration",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			data := doctorData{PublicSearch: diagnosePublicSearch(cmd.Context(), *timeout)}
-			host, err := env.CheckFastDownloadConfiguration()
-			data.FastDownload = fastDownloadDiagnostic{Host: host, Status: "configured"}
-			if err != nil {
-				data.FastDownload.Status = "configuration-required"
-				data.FastDownload.Detail = err.Error()
-			}
+			data := collectDiagnostics(cmd.Context(), *timeout)
 			if *human {
 				search := data.PublicSearch
 				fmt.Fprintf(cmd.OutOrStdout(), "Public search %s\n", diagnosticLine(search.Host, search.Status, search.Detail))
@@ -65,6 +59,17 @@ func newDoctorCommand(timeout *time.Duration, human *bool) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func collectDiagnostics(ctx context.Context, timeout time.Duration) doctorData {
+	data := doctorData{PublicSearch: diagnosePublicSearch(ctx, timeout)}
+	host, err := env.CheckFastDownloadConfiguration()
+	data.FastDownload = fastDownloadDiagnostic{Host: host, Status: "configured"}
+	if err != nil {
+		data.FastDownload.Status = "configuration-required"
+		data.FastDownload.Detail = err.Error()
+	}
+	return data
 }
 
 func diagnosePublicSearch(ctx context.Context, timeout time.Duration) publicSearchDiagnostic {

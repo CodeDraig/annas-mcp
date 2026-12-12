@@ -156,8 +156,9 @@ annas-cli --human article-search "10.1038/nature12345"
 ```
 
 Errors return a nonzero status and write diagnostics to stderr. Browser
-verification and download progress also use stderr. The full-screen picker
-shows progress in the terminal and prints the saved path after it closes.
+verification and download progress also use stderr. The full-screen interface
+shows progress and the saved path in the terminal. A direct `browse` search with
+a query prints the saved path after its picker closes.
 
 ## Commands
 
@@ -174,18 +175,48 @@ the identifier. Returned DOI metadata preserves the supplied identifier.
 | Look up an article by DOI | `article-search` | `annas-cli article-search "10.1038/nature12345"` |
 | Download an article by DOI | `article-download` | `annas-cli article-download "10.1038/nature12345"` |
 | Download a keyword result by MD5 | `article-download --md5` | `annas-cli article-download --md5 0123456789abcdef0123456789abcdef` |
+| Open the terminal UI main menu | `tui` or `browse` | `annas-cli tui` |
 | Browse books or papers | `browse books` or `browse articles` | `annas-cli browse books "machine learning" --format epub --language en` |
 | Read local download history | `history [md5]` | `annas-cli --human history` |
 | Check search and fast-download setup | `doctor` | `annas-cli --human doctor` |
 
-### Browse and download a selected record
+### Terminal UI and selected downloads
 
-In an interactive terminal, run `browse books <query>` or
-`browse articles <keywords>`. Use Up and Down to select, Left and Right to page,
+Open the main menu without a query:
+
+```bash
+annas-cli tui
+# Equivalent entry point:
+annas-cli browse
+```
+
+Choose **Search books**, **Search papers**, **Download history**, or
+**Mirror diagnostics** with Up/Down and Enter. The search form accepts the query
+inside the terminal UI. For books, Tab moves between the query, formats, and
+language codes. Enter submits; Ctrl+U clears a field. Esc cancels the form.
+No network request runs just to open the main menu.
+
+The menu stays open between searches and downloads. After saving, the completion
+screen shows the path and records the file in history immediately. Enter returns
+to the selected results, `h` opens history, and Esc returns to the main menu.
+**Resume results** preserves the current page and selection after visiting the
+menu. History shows whether files are still present; Enter displays the saved
+path, MD5 identifiers, method, and known DOI or ISBN. Diagnostics separates
+public search, browser verification, and fast-download configuration. Press `q`
+outside a text field to quit.
+
+`browse books` and `browse articles` without a query open their search forms.
+For a direct search, run `browse books <query>` or `browse articles <keywords>`.
+These direct searches exit after a successful download. Bare `annas-cli` still
+shows command help; scriptable search, history, and doctor commands retain their
+JSON output.
+
+In results, use Up and Down to select, Left and Right to page,
 and Enter to open the selected record. Press `d` in the detail view to see the
 generated filename and absolute destination, then `y` to start the download.
 Esc goes back or cancels an in-flight request. Book searches accept repeatable
 `--format` and `--language` options, and `f` edits the filters inside the picker.
+Press `s` or Ctrl+F to edit the query and filters for another search.
 
 For scripts, pass the keyword result’s `hash` to `article-download --md5`. The CLI
 uses public record details when available to name the file and find its DOI.

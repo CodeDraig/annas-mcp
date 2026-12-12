@@ -23,9 +23,12 @@ Append `--timeout <duration>` only when the user requests a different timeout. U
 - Read books from `data.books` and articles from `data.articles` in the response envelope.
 - Treat an empty array as a successful search with no results. Treat a nonzero exit status as a failure and report the stderr diagnostic instead of claiming no results.
 - Present relevant metadata and retain the returned hash or DOI when the user may request a follow-up download.
-- For a user working directly in a terminal, `annas-cli browse books "<query>"`
-  and `annas-cli browse articles "<keywords>"` provide an interactive picker
-  with record details and destination confirmation. Use the JSON search
+- For a user working directly in a terminal, `annas-cli tui` or `annas-cli browse`
+  opens the main menu without a query. It includes book and paper search forms,
+  history, and diagnostics, and remains open after a download. `browse books`
+  or `browse articles` opens the corresponding search form; supplying a query
+  opens results directly and exits after a successful download. The picker
+  provides record details and destination confirmation. Use the JSON search
   commands for agent-driven searches.
 
 Browser verification uses an isolated persistent profile under the user's `annas-cli` configuration directory. It never receives `ANNAS_SECRET_KEY`; do not copy the key into browser arguments, URLs, or prompts.
